@@ -38,6 +38,7 @@ import requests
 from auction import build_bin_index, fetch_auctions
 from bazaar_api import fetch_bazaar_data
 from market_service import read_status, request_refresh
+from recipe_updater import update_neu_recipes
 import tkinter as tk
 from tkinter import ttk
 import json
@@ -48,7 +49,7 @@ import threading
 import subprocess
 import sys
 
-from runtime_paths import DATA_DIR, SOURCE_DIR, ensure_data_dir
+from runtime_paths import DATA_DIR, RESOURCE_DIR, SOURCE_DIR, ensure_data_dir
 
 # ===================== 配置区 =====================
 BAZAAR_URL = "https://api.hypixel.net/skyblock/bazaar"
@@ -244,6 +245,8 @@ tree_scroll_y = 0           # 主表格纵向滚动位置（持久化）
 btn_order = []              # 顶部按钮排列顺序（持久化）
 shortcut_map = {"search": "CTRL+F"}  # 按钮快捷键映射（持久化）
 shortcut_global = {"search": False}  # 快捷键是否全局（持久化）
+recipe_update_running = False
+recipe_update_button = None
 shortcut_win_geometry = None  # 快捷键设置窗口位置大小（持久化）
 search_win_geometry = None     # 搜索窗口位置大小（持久化）
 _prev_shortcut_map = {}     # 上一次绑定的快捷键（用于清除旧绑定）
@@ -1079,7 +1082,7 @@ def toggle_topmost():
 # 顶部所有按钮都可以设置快捷键。
 _SHORTCUT_ELIGIBLE = [
     "refresh", "refresh_bazaar", "refresh_auction", "param", "save", "load",
-    "reset", "search", "topmost", "shortcut", "craft", "forge", "enchant", "api",
+    "reset", "search", "update_recipes", "topmost", "shortcut", "craft", "forge", "enchant", "api",
 ]
 
 
@@ -1513,6 +1516,7 @@ def _global_hotkey_worker(hotkeys_to_register):
                             "reset": reset_all_default,
                             "topmost": toggle_topmost,
                             "search": open_search_dialog,
+                            "update_recipes": update_recipes,
                             "shortcut": open_shortcut_dialog,
                             "craft": open_craft,
                             "forge": open_forge,
@@ -1619,6 +1623,7 @@ def _apply_shortcuts():
         "load": load_config,
         "reset": reset_all_default,
         "search": open_search_dialog,
+        "update_recipes": update_recipes,
         "topmost": toggle_topmost,
         "shortcut": open_shortcut_dialog,
         "craft": open_craft,
@@ -2157,6 +2162,52 @@ def refresh_auction_data():
     root.after(300, lambda: _poll_market_result("auction"))
 
 
+def update_recipes():
+    """后台更新 _internal 中的 NEU Craft 和 Forge 物品数据。"""
+    global recipe_update_running
+    if recipe_update_running:
+        return
+    recipe_update_running = True
+    try:
+        recipe_update_button.config(state=tk.DISABLED)
+    except (AttributeError, tk.TclError):
+        pass
+    status_var.set("正在准备更新配方…")
+
+    def report(message):
+        try:
+            root.after(0, lambda text=message: status_var.set(text))
+        except tk.TclError:
+            pass
+
+    def worker():
+        try:
+            result = update_neu_recipes(RESOURCE_DIR, report)
+            message = (
+                "配方更新完成："
+                f"Craft {result['craft_items']} 个物品，"
+                f"Forge {result['forge_items']} 个物品；打开页面后生效"
+            )
+        except Exception as exc:
+            message = f"配方更新失败：{exc}"
+
+        def finish():
+            global recipe_update_running
+            recipe_update_running = False
+            try:
+                recipe_update_button.config(state=tk.NORMAL)
+            except (AttributeError, tk.TclError):
+                pass
+            status_var.set(message)
+
+        try:
+            root.after(0, finish)
+        except tk.TclError:
+            pass
+
+    threading.Thread(target=worker, daemon=True).start()
+
+
 def refresh_table():
     request_refresh("all")
     status_var.set("已提交 BZ + AH 请求，后台继续执行")
@@ -2205,6 +2256,7 @@ _btn_defs = {
     "load":     ("加载保存设置", load_config),
     "reset":    ("重置全部默认", reset_all_default),
     "search":   ("搜索", open_search_dialog),
+    "update_recipes": ("更新配方", update_recipes),
     "topmost":  ("窗口置顶", toggle_topmost),
     "api":      ("输入api（可选）", open_api_dialog),
     "shortcut": ("快捷键设置", open_shortcut_dialog),
@@ -2212,7 +2264,7 @@ _btn_defs = {
     "forge":    ("Forge", open_forge),
     "enchant":  ("Enchant", open_enchant),
 }
-_default_btn_order = ["refresh", "refresh_bazaar", "refresh_auction", "param", "save", "load", "reset", "search", "topmost", "shortcut", "craft", "forge", "enchant", "api"]
+_default_btn_order = ["refresh", "refresh_bazaar", "refresh_auction", "param", "save", "load", "reset", "search", "update_recipes", "topmost", "shortcut", "craft", "forge", "enchant", "api"]
 if not btn_order:
     btn_order[:] = list(_default_btn_order)
 
@@ -2228,6 +2280,8 @@ def _on_btn_right_click(event, bid):
 
 def rebuild_button_bar():
     """按照 btn_order 重建按钮栏"""
+    global recipe_update_button
+    recipe_update_button = None
     for w in top_frame.winfo_children():
         w.destroy()
     for bid in btn_order:
@@ -2236,6 +2290,8 @@ def rebuild_button_bar():
             b = tk.Button(top_frame, text=text, command=cmd, font=("",11))
             b.pack(side=tk.LEFT, padx=6)
             b.bind("<Button-3>", lambda e, id=bid: _on_btn_right_click(e, id))
+            if bid == "update_recipes":
+                recipe_update_button = b
             if bid == "topmost":
                 top_btn_ref = b
     # 状态标签

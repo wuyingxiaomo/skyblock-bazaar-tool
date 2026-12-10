@@ -11,18 +11,18 @@
     "§7fire and lava.",
     "",
     "§6Sources:",
-  " §7- Enchantment Table (§aI-V§7)",
-  " §7- Fireproof Witch (§aVI§7)",
-  " §7- Experiments (§aVI-VII§7)",
-  " §7- Bazaar (§aVI-VII§7)",
-  "",
-  "§6Applied To:",
-  " §7- §fArmor",
-  "",
-  "§6Conflicts:",
-  " §7- §cProtection",
-  " §7- §cBlast Protection",
-  " §7- §cProjectile Protection",
+    " §7- Enchantment Table (§aI-V§7)",
+    " §7- Fireproof Witch (§aVI§7)",
+    " §7- Experiments (§aVI-VII§7)",
+    " §7- Bazaar (§aVI-VII§7)",
+    "",
+    "§6Applied To:",
+    " §7- §fArmor",
+    "",
+    "§6Conflicts:",
+    " §7- §cProtection",
+    " §7- §cBlast Protection",
+    " §7- §cProjectile Protection",
     "",
     "§f§lCOMMON"
   ],
@@ -33,6 +33,5 @@
   "infoType": "WIKI_URL",
   "info": [
     "https://hypixelskyblock.minecraft.wiki/w/Fire_Protection"
-  ],
-  "parent": "FIRE_PROTECTION;4"
+  ]
 }

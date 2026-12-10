@@ -1,4 +1,4 @@
-# SkyBlock Bazaar Tool 3.5
+# SkyBlock Bazaar Tool 3.6
 
 Hypixel SkyBlock 市场分析工具，包含 Bazaar、Craft、Forge 和 Enchant 四个页面。
 
@@ -16,7 +16,16 @@ Hypixel SkyBlock 市场分析工具，包含 Bazaar、Craft、Forge 和 Enchant 
 - Forge 页面支持窗口置顶和完整快捷键设置
 - 快捷键捕获支持单键、修饰键组合以及 `V+B` 等普通按键组合
 - 记事本式物品 ID 搜索，支持向上、向下、循环和查找下一个
+- Bazaar 页面可直接从 NEU GitHub 仓库更新 Craft / Forge 物品数据
 - 配置、缓存和请求状态保存在 exe 所在目录的 `bazaar_config` 文件夹
+
+## v3.6 更新
+
+- Bazaar 新增 `更新配方` 按钮，可直接下载并校验 NEU 仓库数据，再更新 Craft / Forge 配方，无需手动下载仓库。
+- 更新配方时会先在临时目录整理和检查完整数据，再安装到程序资源目录；Enchant 手工配方不会被覆盖。
+- 同步 Craft / Forge 配方资源。当前源码包含 2,705 个有效 Craft 配方输出、124 个 Forge 配方输出和 540 个 Enchant 成品等级。
+- 目录版 EXE 的在线更新目标是 `bazaar/_internal`；运行源码时更新项目根目录的 `craft_recipe` 和 `forge_recipe`。
+- 本项目发布目录版 EXE，不再生成单文件版，确保在线更新的配方可保存在 `_internal` 中。
 
 ## v3.5 更新
 
@@ -56,6 +65,7 @@ Hypixel SkyBlock 市场分析工具，包含 Bazaar、Craft、Forge 和 Enchant 
 - `加载保存设置`：读取之前保存的设置
 - `重置全部默认`：恢复当前页面的默认设置
 - `搜索`：查找当前表格中的物品 ID，默认快捷键为 `Ctrl+F`
+- `更新配方`：从 NotEnoughUpdates-REPO 下载最新物品数据并安装到程序资源目录中的 Craft / Forge 配方目录
 - `窗口置顶`：切换窗口置顶状态
 - `快捷键设置`：设置局部快捷键或 Windows 全局快捷键
 - `输入api（可选）`：保存可选的 Hypixel API Key
@@ -63,6 +73,8 @@ Hypixel SkyBlock 市场分析工具，包含 Bazaar、Craft、Forge 和 Enchant 
 使用打包版时，点击页面切换按钮会关闭当前窗口并启动同一个 `bazaar.exe` 的对应页面；运行源码时会启动对应的 Python 页面文件。后台市场请求使用独立 worker，因此切换页面不会取消正在进行的请求。
 
 AH 数据按页下载。遇到传输中断、超时或临时服务器错误时，只重试失败的页面，每页最多尝试 4 次；全部页面成功后才更新缓存。最终失败会显示具体页码并继续使用已有 AH 缓存，不会将未下载完整的数据保存为更新成功。
+
+点击 `更新配方` 后，程序会从 GitHub 下载 NEU 仓库压缩包、校验物品 JSON，再替换 Craft / Forge 配方数据。目录版会写入 `_internal/craft_recipe` 和 `_internal/forge_recipe`；源码运行时会写入项目根目录的 `craft_recipe` 和 `forge_recipe`。更新过程显示在窗口顶部状态栏，完成后新打开的 Craft / Forge 页面会使用新数据。Enchant 的手工配方不会被覆盖。请使用目录版 `bazaar/bazaar.exe`，配方文件需要保存在同目录的 `_internal` 资源文件夹中。
 
 ## 价格与利润计算
 
@@ -195,14 +207,13 @@ python bazaar.py
 
 ## 打包版
 
-目录版和单文件版都使用同一个 `bazaar.exe` 入口：
+使用目录版 `bazaar.exe`：
 
 ```text
 bazaar\bazaar.exe
-bazaar_onefile\bazaar.exe
 ```
 
-目录版需要保留同目录的 `_internal` 文件夹；单文件版只需要 `bazaar.exe`。首次运行会在 exe 所在目录创建 `bazaar_config` 文件夹。
+需要保留同目录的 `_internal` 文件夹。在线配方更新会写入该文件夹，因此本项目发布目录版，不再生成单文件版。首次运行会在 exe 所在目录创建 `bazaar_config` 文件夹。
 
 ## API Key 和本地数据
 
@@ -220,4 +231,4 @@ bazaar_config\
 
 不要将 API Key、配置文件、Bazaar/AH 数据缓存、运行状态或构建目录提交到 GitHub。
 
-当前版本：3.5
+当前版本：3.6
