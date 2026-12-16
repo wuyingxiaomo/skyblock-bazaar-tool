@@ -3,10 +3,12 @@
 import hashlib
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 import re
 import shutil
 import tempfile
+import time
 import zipfile
 
 import requests
@@ -18,6 +20,31 @@ ARCHIVE_URL = f"https://codeload.github.com/{NEU_REPO}/zip/{{commit}}"
 HEADERS = {"User-Agent": "SkyBlock-Bazaar-Recipe-Updater"}
 VERSION_FILE = Path("craft_recipe") / "neu_version.json"
 MINIMUM_ITEM_COUNT = 1000
+RECIPE_DIRS = ("craft_recipe", "forge_recipe")
+STAGE_NAME = re.compile(r"\.recipe_update_[a-z0-9_]{8}")
+
+
+@contextmanager
+def _update_lock(root):
+    """Keep other windows from cleaning a live download. OS releases on exit."""
+    if os.name == "nt":
+        import msvcrt
+        # The lock file disappears automatically even if the process is killed.
+        fd = os.open(root / ".recipe_update.lock", os.O_RDWR | os.O_CREAT | os.O_TEMPORARY)
+    else:
+        import fcntl
+        fd = os.open(root, os.O_RDONLY)
+    try:
+        try:
+            if os.name == "nt":
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl.flock(fd, fcntl.LOCK_NB | fcntl.LOCK_EX)
+        except OSError as exc:
+            raise RuntimeError("另一个窗口正在更新配方，请稍后再试。") from exc
+        yield
+    finally:
+        os.close(fd)
 
 
 def _latest_commit():
@@ -58,29 +85,99 @@ def _is_forge_item(item_data):
 
 
 def _install_directories(resource_dir, staged_root):
-    names = ("craft_recipe", "forge_recipe")
-    backup_root = staged_root / "backup"
-    backup_root.mkdir()
-    moved_old = []
-    installed = []
-    try:
-        for name in names:
-            destination = resource_dir / name
-            if destination.exists():
-                os.replace(destination, backup_root / name)
-                moved_old.append(name)
-            os.replace(staged_root / "payload" / name, destination)
-            installed.append(name)
-    except Exception:
-        for name in reversed(installed):
-            destination = resource_dir / name
-            if destination.exists():
-                shutil.rmtree(destination, ignore_errors=True)
-        for name in reversed(moved_old):
-            backup = backup_root / name
-            if backup.exists():
-                os.replace(backup, resource_dir / name)
-        raise
+    """The final rename commits BOTH replacements, never just one of them."""
+    pending = staged_root / "pending"
+    pending.mkdir()
+    for name in RECIPE_DIRS:
+        destination = resource_dir / name
+        if destination.exists():
+            os.replace(destination, pending / name)
+        else:
+            (pending / (name + ".absent")).touch()
+        os.replace(staged_root / "payload" / name, destination)
+    os.replace(pending, staged_root / "retired")
+
+
+def _restore_previous(root, stage, backup):
+    """Idempotent rollback: keep the only good copy if a rename is blocked."""
+    for name in reversed(RECIPE_DIRS):
+        old = backup / name
+        if not old.exists() and not (backup / (name + ".absent")).is_file():
+            continue
+        destination = root / name
+        incoming = stage / "payload" / name
+        if destination.exists():
+            if incoming.exists():
+                raise OSError(f"存在冲突的配方副本，已保留备份：{backup}")
+            os.replace(destination, incoming)
+        if old.exists():
+            os.replace(old, destination)
+
+
+def _remove_stage(root, stage):
+    if stage.parent != root or not STAGE_NAME.fullmatch(stage.name) or stage.resolve() != stage:
+        raise ValueError(f"更新临时目录异常：{stage}")
+    for delay in (0, 0.15, 0.5, 1):
+        time.sleep(delay)
+        try:
+            shutil.rmtree(stage)
+            return
+        except OSError:
+            if not stage.exists():
+                return
+    raise OSError(f"更新临时文件被占用，下次启动或检查配方时将重试：{stage.name}")
+
+
+def _finish_stage(root, stage):
+    pending = stage / "pending"
+    if pending.is_dir():
+        _restore_previous(root, stage, pending)
+        os.replace(pending, stage / "retired")
+    # Earlier releases used "backup" both during a swap and after it.
+    legacy = stage / "backup"
+    if legacy.is_dir() and any(
+        (stage / "payload" / name).exists() or not (root / name).is_dir()
+        for name in RECIPE_DIRS
+    ):
+        _restore_previous(root, stage, legacy)
+    _remove_stage(root, stage)
+
+
+def _managed_stage(root, path):
+    """Recognize only our staging layout; don't follow links or touch user folders."""
+    if (path.parent != root or not STAGE_NAME.fullmatch(path.name)
+            or not path.is_dir() or path.resolve() != path):
+        return False
+    for entry in path.iterdir():
+        if entry.resolve() != entry:
+            return False
+        if entry.name == "neu_repo.zip" and entry.is_file():
+            continue
+        if entry.name not in {"payload", "pending", "retired", "backup"} or not entry.is_dir():
+            return False
+        for child in entry.iterdir():
+            if child.resolve() != child:
+                return False
+            if child.name in RECIPE_DIRS and child.is_dir():
+                continue
+            if (entry.name not in {"pending", "retired"} or not child.is_file()
+                    or child.name not in {name + ".absent" for name in RECIPE_DIRS}):
+                return False
+    return True
+
+
+def _cleanup_abandoned(root):
+    for stage in root.glob(".recipe_update_*"):
+        if _managed_stage(root, stage):
+            _finish_stage(root, stage)
+
+
+def cleanup_recipe_updates(resource_dir):
+    """Local startup maintenance, without contacting GitHub."""
+    root = Path(resource_dir).resolve()
+    if any(root.glob(".recipe_update_*")):
+        with _update_lock(root):
+            _cleanup_abandoned(root)
 
 
 def update_neu_recipes(resource_dir, progress_callback=None, *, allow_repair=False):
@@ -98,6 +195,12 @@ def update_neu_recipes(resource_dir, progress_callback=None, *, allow_repair=Fal
         if progress_callback:
             progress_callback(message)
 
+    with _update_lock(resource_dir):
+        _cleanup_abandoned(resource_dir)
+        return _update_locked(resource_dir, report, allow_repair)
+
+
+def _update_locked(resource_dir, report, allow_repair):
     report("正在检查 GitHub 配方版本…")
     commit = _latest_commit()
     try:
@@ -174,9 +277,11 @@ def update_neu_recipes(resource_dir, progress_callback=None, *, allow_repair=Fal
 
             for index, entry in enumerate(item_files, 1):
                 filename = PurePosixPath(entry.filename).name
-                if filename in seen_names:
+                if "\\" in filename or ":" in filename or Path(filename).name != filename:
+                    raise ValueError(f"NEU 物品文件名无效：{filename}")
+                if filename.casefold() in seen_names:
                     raise ValueError(f"NEU 压缩包中存在重复物品文件：{filename}")
-                seen_names.add(filename)
+                seen_names.add(filename.casefold())
                 item_data = json.loads(archive.read(entry).decode("utf-8-sig"))
                 if not isinstance(item_data, dict):
                     raise ValueError(f"物品数据格式无效：{filename}")
@@ -207,7 +312,7 @@ def update_neu_recipes(resource_dir, progress_callback=None, *, allow_repair=Fal
         )
         report("正在安装更新后的配方…")
         _install_directories(resource_dir, staged_root)
-        report(f"配方已更新：Craft {craft_count} 个物品，Forge {forge_count} 个物品")
-        return {"state": "updated", **version}
     finally:
-        shutil.rmtree(staged_root, ignore_errors=True)
+        _finish_stage(resource_dir, staged_root)
+    report(f"配方已更新：Craft {craft_count} 个物品，Forge {forge_count} 个物品")
+    return {"state": "updated", **version}

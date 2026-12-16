@@ -38,11 +38,13 @@ from market_fields import UNIT_SCALE, filter_market, format_number, sort_market
 from filter_panel import FilterPanel
 from market_dialogs import api_dialog, shortcut_dialog, shortcut_to_tk
 from market_ui import MarketView, default_geometry
-from recipe_updater import update_neu_recipes
+from recipe_updater import cleanup_recipe_updates, update_neu_recipes
 import tkinter as tk
 from tkinter import messagebox, ttk
 import json
 import os
+import queue
+from pathlib import Path
 import ctypes
 import ctypes.wintypes
 import threading
@@ -871,27 +873,25 @@ def refresh_table():
     view.refresh_market("all")
 
 
-def update_recipes():
-    """后台更新 _internal 中的 NEU Craft 和 Forge 物品数据。"""
+def update_recipes(*, cleanup_only=False):
+    """Keep the installer alive across page changes without calling Tk from its thread."""
     global recipe_update_running
     if recipe_update_running:
         return
     recipe_update_running = True
-    try:
-        recipe_update_button.config(state=tk.DISABLED)
-    except (AttributeError, tk.TclError):
-        pass
-    status_var.set("正在检查配方版本…")
+    recipe_update_button.config(state=tk.DISABLED)
+    status_var.set("正在清理上次配方更新的临时文件…" if cleanup_only else "正在检查配方版本…")
+    events = queue.SimpleQueue()
 
     def report(message):
-        try:
-            root.after(0, lambda text=message: status_var.set(text))
-        except tk.TclError:
-            pass
+        events.put(("progress", message))
 
-    def worker(allow_repair=False):
-        state = "error"
+    def worker(allow_repair):
         try:
+            if cleanup_only:
+                cleanup_recipe_updates(RESOURCE_DIR)
+                events.put(("cleaned", "已检查配方更新临时目录。"))
+                return
             result = update_neu_recipes(RESOURCE_DIR, report, allow_repair=allow_repair)
             state = result["state"]
             if state == "current":
@@ -901,34 +901,39 @@ def update_recipes():
             else:
                 message = (
                     f"配方已更新：Craft {result['craft_items']:,} 个物品，"
-                    f"Forge {result['forge_items']:,} 个物品；重新打开对应页面后生效。"
+                    f"Forge {result['forge_items']:,} 个物品；旧版和临时文件已清理。"
                 )
+            events.put((state, message))
         except Exception as exc:
-            message = f"配方检查或更新失败：{exc}"
+            events.put(("error", f"配方处理未完成：{exc}"))
 
-        def finish():
-            global recipe_update_running
-            status_var.set(message)
-            if state == "current":
-                messagebox.showinfo("更新配方", message, parent=root)
-            elif state == "unverified" and messagebox.askyesno(
-                "检查配方", "本地缺少版本记录，或配方文件已被修改。\n是否重新下载并替换 Craft 和 Forge 配方？",
-                default="no", parent=root,
-            ):
-                threading.Thread(target=worker, args=(True,), daemon=True).start()
-                return
-            recipe_update_running = False
+    def start(allow_repair=False):
+        threading.Thread(target=worker, args=(allow_repair,), daemon=False).start()
+        root.after(100, poll)
+
+    def poll():
+        global recipe_update_running
+        while True:
             try:
-                recipe_update_button.config(state=tk.NORMAL)
-            except (AttributeError, tk.TclError):
-                pass
+                state, message = events.get_nowait()
+            except queue.Empty:
+                root.after(100, poll)
+                return
+            status_var.set(message)
+            if state != "progress":
+                break
+        if state == "current":
+            messagebox.showinfo("更新配方", message, parent=root)
+        elif state == "unverified" and messagebox.askyesno(
+            "检查配方", "本地缺少版本记录，或配方文件已被修改。\n是否重新下载并替换 Craft 和 Forge 配方？",
+            default="no", parent=root,
+        ):
+            start(allow_repair=True)
+            return
+        recipe_update_running = False
+        recipe_update_button.config(state=tk.NORMAL)
 
-        try:
-            root.after(0, finish)
-        except tk.TclError:
-            pass
-
-    threading.Thread(target=worker, daemon=True).start()
+    start()
 
 
 # ===================== 主窗口初始化 =====================
@@ -1011,4 +1016,6 @@ item_data_cache = load_cached_data()
 apply_filter_sort(save_current_widths=False)
 view.show_loaded(item_data_cache)
 view.watch_market(load_market_result)
+if any(Path(RESOURCE_DIR).glob(".recipe_update_*")):
+    update_recipes(cleanup_only=True)
 root.mainloop()
