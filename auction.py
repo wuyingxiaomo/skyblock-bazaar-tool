@@ -68,7 +68,7 @@ def _fetch_auction_page(session, page, api_key, timeout):
             time.sleep(delay)
 
 
-def fetch_auctions(api_key="", cache_file=DEFAULT_CACHE_FILE, timeout=30):
+def fetch_auctions(api_key="", cache_file=DEFAULT_CACHE_FILE, timeout=30, progress=None):
     """逐页请求全部活跃 AH 拍卖；失败页重试，最终失败时保留本地缓存。"""
     try:
         with requests.Session() as session:
@@ -76,6 +76,8 @@ def fetch_auctions(api_key="", cache_file=DEFAULT_CACHE_FILE, timeout=30):
             auctions = list(payload["auctions"])
             total_pages = payload["totalPages"]
             for page in range(1, total_pages):
+                if progress:
+                    progress(page + 1, total_pages)
                 page_payload = _fetch_auction_page(session, page, api_key, timeout)
                 auctions.extend(page_payload.get("auctions", []))
         ensure_data_dir()
@@ -83,12 +85,12 @@ def fetch_auctions(api_key="", cache_file=DEFAULT_CACHE_FILE, timeout=30):
         with open(temp_file, "w", encoding="utf-8") as file:
             json.dump({"updated": int(time.time()), "auctions": auctions}, file, ensure_ascii=False)
         os.replace(temp_file, cache_file)
-        return auctions, f"Auction House 已更新（{len(auctions)} 条）"
+        return auctions, f"AH 已更新 {len(auctions):,} 条拍卖"
     except Exception as exc:
         cached = _read_cache(cache_file)
         if cached:
-            return cached, f"Auction House 请求失败，使用缓存（{len(cached)} 条）：{exc}"
-        return [], f"Auction House 请求失败：{exc}"
+            return cached, f"AH 刷新失败，沿用 {len(cached):,} 条缓存：{exc}"
+        return [], f"AH 刷新失败：{exc}"
 
 
 def build_bin_index(auctions):

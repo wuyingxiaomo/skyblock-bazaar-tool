@@ -1,5 +1,6 @@
 import json
 import os
+import re
 
 import requests
 
@@ -19,7 +20,7 @@ def fetch_bazaar_data(api_key="", cache_file=DEFAULT_CACHE_FILE, timeout=30):
         response.raise_for_status()
         payload = response.json()
         if not payload.get("success"):
-            return [], f"API错误：{payload.get('cause', '未知原因')}"
+            return [], f"BZ 刷新失败：{payload.get('cause', '未知原因')}"
         rows = []
         for item_id, info in payload.get("products", {}).items():
             quick = info.get("quick_status", {})
@@ -50,8 +51,7 @@ def fetch_bazaar_data(api_key="", cache_file=DEFAULT_CACHE_FILE, timeout=30):
         with open(temp_file, "w", encoding="utf-8") as file:
             json.dump(rows, file, ensure_ascii=False)
         os.replace(temp_file, cache_file)
-        return rows, "success"
-    except requests.exceptions.HTTPError as exc:
-        return [], f"网络请求失败：{exc}"
+        return rows, f"BZ 已更新 {len(rows):,} 个物品"
     except Exception as exc:
-        return [], f"网络请求失败：{exc}"
+        detail = re.sub(r"(?i)([?&]key=)[^&\s]+", r"\1[REDACTED]", str(exc))
+        return [], f"BZ 刷新失败：{detail}"

@@ -42,15 +42,23 @@ def main():
         if index + 1 < len(sys.argv):
             source = sys.argv[index + 1]
     key = get_api_key()
-    write_status("running", source, "请求中")
+    write_status("running", source, "正在刷新 BZ…" if source != "auction" else "正在刷新 AH…")
     messages = []
     try:
         if source in {"bazaar", "all"}:
             _, message = fetch_bazaar_data(key)
-            messages.append(f"BZ: {message}")
+            messages.append(message)
         if source in {"auction", "all"}:
-            _, message = fetch_auctions(key)
-            messages.append(f"AH: {message}")
+            def progress(page, total):
+                detail = f"正在刷新 AH · 第 {page} / {total} 页" if total else "正在刷新 AH…"
+                try:
+                    write_status("running", source, "；".join([*messages, detail]))
+                except OSError:
+                    pass  # A busy status file must not interrupt downloading.
+
+            progress(1, None)
+            _, message = fetch_auctions(key, progress=progress)
+            messages.append(message)
         write_status("done", source, "；".join(messages))
     except Exception as exc:
         write_status("error", source, str(exc))

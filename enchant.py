@@ -1,4 +1,4 @@
-"""Skyblock Enchant 主界面。
+"""SkyBlock Enchant 主界面。
 
 复用 Craft 的表格、筛选、配置和市场请求界面，但只加载附魔书配方目录，
 不会把附魔书配方加入 Craft 的 recipe_map。
@@ -17,7 +17,8 @@ from runtime_paths import DATA_DIR, RESOURCE_DIR, SOURCE_DIR
 
 APP_DIR = DATA_DIR
 SOURCE_APP_DIR = SOURCE_DIR
-app.APP_TITLE = "Skyblock Enchant 主界面"
+app.PAGE_NAME = "Enchant"
+app.SHORTCUT_ELIGIBLE = ["craft" if bid == "enchant" else bid for bid in app.SHORTCUT_ELIGIBLE]
 app.REQUIRE_AH_PRICE = False
 app.USE_AH_FALLBACK = False
 app.CONFIG_FILE = os.path.join(APP_DIR, "enchant_config.json")
@@ -29,7 +30,7 @@ _craft_meta = app.COL_META
 app.COL_META = [
     _craft_meta[0],
     {"cid": "level", "name": "等级", "is_num": True},
-    next(meta for meta in _craft_meta if meta["cid"] == "recipe"),
+    {"cid": "recipe", "name": "材料等级 × 数量", "is_num": False},
     *[meta for meta in _craft_meta if meta["cid"] not in {"name", "recipe", "item_ah"}],
 ]
 app.COL_CID_LIST = [meta["cid"] for meta in app.COL_META]
@@ -124,9 +125,9 @@ def _format_enchant_recipe(materials):
     for material_id, amount in materials.items():
         parsed = _parse_enchant_output(material_id)
         if parsed:
-            parts.append(f"{to_roman(parsed[1])} x {app.format_quantity(amount)}")
+            parts.append(f"{to_roman(parsed[1])} × {app.format_quantity(amount)}")
         else:
-            parts.append(f"{material_id} x {app.format_quantity(amount)}")
+            parts.append(f"{material_id} × {app.format_quantity(amount)}")
     return " + ".join(parts)
 
 
@@ -189,21 +190,6 @@ app.load_recipe_map = load_enchant_recipe_map
 app.build_craft_rows = build_enchant_rows
 app.format_value = format_enchant_value
 
-_craft_load_config = app.load_config
-
-
-def load_config():
-    _craft_load_config()
-    if "level" in app.col_order:
-        app.col_order.remove("level")
-    insert_at = app.col_order.index("name") + 1 if "name" in app.col_order else 0
-    app.col_order.insert(insert_at, "level")
-    app.apply_filter_sort(save_current_widths=False)
-
-
-app.load_config = load_config
-
-
 def open_craft():
     command = [sys.executable, "--page", "craft"] if getattr(sys, "frozen", False) else [sys.executable, os.path.join(SOURCE_APP_DIR, "craft.py")]
     subprocess.Popen(command, cwd=APP_DIR)
@@ -214,30 +200,15 @@ app._btn_defs["craft"] = ("Craft", open_craft)
 _craft_normalize_button_order = app.normalize_button_order
 
 
-def refresh_table():
-    app.refresh_bazaar_data()
-    app.refresh_auction_data()
-
-
-_craft_poll_market_result = app._poll_market_result
-
-
-def poll_market_result(source):
-    return _craft_poll_market_result(source)
-
-
-app.refresh_table = refresh_table
-app._poll_market_result = poll_market_result
-
-
 def normalize_button_order(value):
-    order = []
-    for bid in _craft_normalize_button_order(value):
-        if bid not in {"enchant", "filter"} and bid not in order:
-            order.append(bid)
-    if "craft" not in order:
-        insert_at = order.index("bazaar") + 1 if "bazaar" in order else len(order)
-        order.insert(insert_at, "craft")
+    # Craft's normalizer maps "craft" to "bazaar"; keep Enchant's own navigation order.
+    defaults = _craft_normalize_button_order([])
+    defaults.remove("enchant")
+    defaults.insert(defaults.index("bazaar") + 1, "craft")
+    order = list(dict.fromkeys(bid for bid in value if bid in defaults)) if isinstance(value, list) else []
+    for index, bid in enumerate(defaults):
+        if bid not in order:
+            order.insert(index, bid)
     return order
 
 
