@@ -50,7 +50,7 @@ import ctypes.wintypes
 import threading
 import subprocess
 
-from runtime_paths import DATA_DIR, RESOURCE_DIR, SOURCE_DIR, ensure_data_dir
+from runtime_paths import DATA_DIR, RESOURCE_DIR, SOURCE_DIR, ensure_data_dir, write_settings
 
 # ===================== 配置区 =====================
 APP_DIR = DATA_DIR
@@ -74,8 +74,7 @@ def save_api_key(key):
         if not isinstance(cfg, dict):
             raise ValueError("配置格式无效")
     cfg["api_key"] = key
-    with open(CONFIG_FILE, "w", encoding="utf-8") as file:
-        json.dump(cfg, file, ensure_ascii=False, indent=2)
+    write_settings(CONFIG_FILE, cfg)
 
 
 def load_api_key():
@@ -176,8 +175,6 @@ pw_sash_positions = None    # 参数面板三栏分隔位置（持久化）
 panel_scroll = {}           # 参数面板三栏滚动位置（持久化）
 panel_col_widths = {"check": 78, "field": 292, "min": 130, "max": 130, "unit": 100}
 panel_column_order = ["check", "field", "min", "max", "unit"]
-tree_scroll_x = 0           # 主表格横向滚动位置（持久化）
-tree_scroll_y = 0           # 主表格纵向滚动位置（持久化）
 btn_order = []              # 顶部按钮排列顺序（持久化）
 shortcut_map = {"search": "CTRL+F"}  # 按钮快捷键映射（持久化）
 shortcut_global = {"search": False}  # 快捷键是否全局（持久化）
@@ -220,12 +217,10 @@ def _save_search_geometry(geometry):
         except Exception:
             pass
     cfg["search_win_geometry"] = geometry
-    ensure_data_dir()
     try:
-        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, ensure_ascii=False, indent=2)
-    except Exception:
-        pass
+        write_settings(CONFIG_FILE, cfg)
+    except (OSError, TypeError, ValueError) as exc:
+        status_var.set(f"搜索窗口位置保存失败：{exc}")
 
 def load_cached_data():
     """启动时加载本地缓存数据，若无缓存则返回空列表"""
@@ -247,13 +242,8 @@ def get_visible_cols():
 
 def apply_filter_sort(save_current_widths=True):
     global item_data_cache, sort_key, sort_reverse
-    # 先保存当前列宽（用户可能已拖拽调整），仅在树有数据时保存，避免空树默认宽度覆盖已加载的值
-    if save_current_widths and len(tree.get_children()) > 0:
-        for cid in col_width_map:
-            try:
-                col_width_map[cid] = tree.column(cid, "width")
-            except tk.TclError:
-                pass
+    if save_current_widths:
+        view.capture_widths(col_width_map)
     filtered = filter_data(view.candidates(item_data_cache))
     sort_market(filtered, sort_key, sort_reverse)
     units = {cid: var.get() for cid, var in unit_var_map.items()}
@@ -276,24 +266,10 @@ def on_header_click(col):
     apply_filter_sort()
 
 def save_config():
-    global sort_key, sort_reverse, tree_scroll_x, tree_scroll_y
-    # 保存当前列宽（只读取树中可见列的宽度，不可见列保留原值）
-    if len(tree.get_children()) > 0:
-        for cid in col_width_map:
-            try:
-                col_width_map[cid] = tree.column(cid, "width")
-            except tk.TclError:
-                pass
-    try:
-        tree_scroll_x = tree.xview()[0]
-        tree_scroll_y = tree.yview()[0]
-    except:
-        pass
-    win_w, win_h = root.winfo_width(), root.winfo_height()
-    x, y = root.winfo_x(), root.winfo_y()
+    view.capture_widths(col_width_map)
     cfg = {
         "api_key": HYPIXEL_API_KEY,
-        "window": {"w": win_w, "h": win_h, "x": x, "y": y},
+        "window": view.placement.snapshot(),
         "sort": {"key": sort_key, "reverse": sort_reverse},
         "col_order": col_order,
         "btn_order": btn_order,
@@ -307,8 +283,8 @@ def save_config():
         "panel_scroll": panel_scroll,
         "panel_col_widths": dict(panel_col_widths),
         "panel_column_order": list(panel_column_order),
-        "tree_scroll_x": tree_scroll_x,
-        "tree_scroll_y": tree_scroll_y,
+        "tree_scroll_x": tree.xview()[0],
+        "tree_scroll_y": tree.yview()[0],
         "columns": {},
         "filter_min": {},
         "filter_max": {},
@@ -321,14 +297,15 @@ def save_config():
         cfg["filter_min"][cid] = filter_min_var_map[cid].get()
         cfg["filter_max"][cid] = filter_max_var_map[cid].get()
         cfg["units"][cid] = unit_var_map[cid].get()
-    ensure_data_dir()
-    with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, ensure_ascii=False, indent=2)
-    status_var.set("配置已保存到 bazaar_config.json")
+    try:
+        write_settings(CONFIG_FILE, cfg)
+        status_var.set("配置已保存到 bazaar_config.json")
+    except (OSError, TypeError, ValueError) as exc:
+        status_var.set(f"配置保存失败：{exc}")
 
 def load_config():
     global sort_key, sort_reverse, col_order, setting_win_geometry, is_topmost, pw_sash_positions, panel_scroll, panel_col_widths, panel_column_order, filter_sources, search_query
-    global tree_scroll_x, tree_scroll_y, shortcut_win_geometry, search_win_geometry
+    global shortcut_win_geometry, search_win_geometry
     config_path = _config_read_path()
     if not os.path.exists(config_path):
         _apply_shortcuts()
@@ -337,17 +314,19 @@ def load_config():
     try:
         with open(config_path, "r", encoding="utf-8") as f:
             cfg = json.load(f)
-        if cfg.get("search_win_geometry"):
-            search_win_geometry = cfg["search_win_geometry"]
-        if "window" not in cfg:
+        search_win_geometry = cfg.get("search_win_geometry") or None
+        if "window" not in cfg and "columns" not in cfg:
             _apply_shortcuts()
+            status_var.set("无保存配置文件")
             return
-        root.geometry(f"{cfg['window']['w']}x{cfg['window']['h']}+{cfg['window']['x']}+{cfg['window']['y']}")
-        sort_key = cfg["sort"]["key"]
-        sort_reverse = cfg["sort"]["reverse"]
-        # 加载列顺序（兼容旧配置）
-        if "col_order" in cfg:
-            col_order[:] = cfg["col_order"]
+        view.placement.restore(cfg.get("window"))
+        sorting = cfg.get("sort", {})
+        if sorting.get("key") in col_cid_list:
+            sort_key = sorting["key"]
+        sort_reverse = bool(sorting.get("reverse", sort_reverse))
+        if isinstance(cfg.get("col_order"), list):
+            col_order[:] = [cid for cid in cfg["col_order"] if cid in col_cid_list]
+            col_order.extend(cid for cid in col_cid_list if cid not in col_order)
         # 加载按钮顺序（自动补全新增的按钮）
         if "btn_order" in cfg:
             # Craft 界面保存时使用 bazaar 作为返回按钮的 ID，回到本界面时映射回 craft
@@ -376,26 +355,18 @@ def load_config():
             shortcut_global.update(cfg["shortcut_global"])
         shortcut_global.setdefault("search", False)
         _apply_shortcuts()
-        if "shortcut_win_geometry" in cfg and cfg["shortcut_win_geometry"]:
-            shortcut_win_geometry = cfg["shortcut_win_geometry"]
-        # 加载列宽（兼容旧配置）
-        if "col_widths" in cfg:
-            for cid, w in cfg["col_widths"].items():
-                col_width_map[cid] = w
+        shortcut_win_geometry = cfg.get("shortcut_win_geometry") or None
+        for cid, width in cfg.get("col_widths", {}).items():
+            if cid in col_cid_list and isinstance(width, (float, int)):
+                col_width_map[cid] = int(width)
         stored_sources = cfg.get("filter_sources", {})
         if isinstance(stored_sources, dict):
             for source in filter_sources:
                 if source in stored_sources:
                     filter_sources[source] = bool(stored_sources[source])
-        # 加载参数面板位置大小
-        if "setting_win_geometry" in cfg and cfg["setting_win_geometry"]:
-            setting_win_geometry = cfg["setting_win_geometry"]
-        # 加载参数面板三栏分隔位置
-        if "pw_sash_positions" in cfg and cfg["pw_sash_positions"]:
-            pw_sash_positions = cfg["pw_sash_positions"]
-        # 加载参数面板三栏滚动位置
-        if "panel_scroll" in cfg and cfg["panel_scroll"]:
-            panel_scroll = cfg["panel_scroll"]
+        setting_win_geometry = cfg.get("setting_win_geometry") or None
+        pw_sash_positions = cfg.get("pw_sash_positions") or None
+        panel_scroll = cfg.get("panel_scroll") or {}
         if "panel_col_widths" in cfg and isinstance(cfg["panel_col_widths"], dict):
             for key, width in cfg["panel_col_widths"].items():
                 if key in panel_col_widths and isinstance(width, (int, float)):
@@ -403,44 +374,27 @@ def load_config():
         if isinstance(cfg.get("panel_column_order"), list):
             panel_column_order[:] = [key for key in cfg["panel_column_order"] if key in panel_col_widths]
             panel_column_order.extend(key for key in panel_col_widths if key not in panel_column_order)
-        # 加载主表格滚动位置
-        if "tree_scroll_x" in cfg:
-            tree_scroll_x = cfg["tree_scroll_x"]
-        if "tree_scroll_y" in cfg:
-            tree_scroll_y = cfg["tree_scroll_y"]
         # 加载置顶状态
         if "is_topmost" in cfg:
             is_topmost = cfg["is_topmost"]
             root.attributes("-topmost", is_topmost)
             view.toolbar.set_pinned(is_topmost)
         for cid in col_cid_list:
-            col_var_map[cid].set(cfg["columns"][cid])
-            filter_min_var_map[cid].set(cfg["filter_min"][cid])
-            filter_max_var_map[cid].set(cfg["filter_max"][cid])
-            # 兼容旧配置中的大写单位 M/B
-            u = cfg["units"][cid]
-            if u == "M":
-                u = "m"
-            elif u == "B":
-                u = "b"
-            unit_var_map[cid].set(u)
+            col_var_map[cid].set(cfg.get("columns", {}).get(cid, True))
+            filter_min_var_map[cid].set(cfg.get("filter_min", {}).get(cid, ""))
+            filter_max_var_map[cid].set(cfg.get("filter_max", {}).get(cid, ""))
+            u = cfg.get("units", {}).get(cid, "默认")
+            u = {"M": "m", "B": "b"}.get(u, u)
+            unit_var_map[cid].set(u if u in UNIT_SCALE else "默认")
         apply_filter_sort(save_current_widths=False)
-        # 恢复主表格滚动位置（延迟等待渲染完成）
-        _tsx, _tsy = tree_scroll_x, tree_scroll_y
-        def _restore_tree_scroll():
-            try:
-                tree.xview_moveto(_tsx)
-                tree.yview_moveto(_tsy)
-            except:
-                pass
-        root.after(200, _restore_tree_scroll)
+        view.restore_scroll(cfg)
         status_var.set("已加载保存配置")
     except Exception as e:
         status_var.set(f"加载配置失败:{str(e)}")
 
 def reset_all_default():
     global sort_key, sort_reverse, col_order, is_topmost, pw_sash_positions, panel_scroll, panel_col_widths, panel_column_order, filter_sources
-    global tree_scroll_x, tree_scroll_y, btn_order, shortcut_map, shortcut_global
+    global btn_order, shortcut_map, shortcut_global
     global setting_win_geometry, shortcut_win_geometry, search_win_geometry, search_query
     sort_key = "pct"
     sort_reverse = True
@@ -450,8 +404,6 @@ def reset_all_default():
     panel_scroll = {}
     panel_col_widths = {"check": 78, "field": 292, "min": 130, "max": 130, "unit": 100}
     panel_column_order[:] = ["check", "field", "min", "max", "unit"]
-    tree_scroll_x = 0
-    tree_scroll_y = 0
     btn_order[:] = list(_default_btn_order)
     shortcut_map.clear()
     shortcut_map["search"] = "CTRL+F"

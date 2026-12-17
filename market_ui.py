@@ -70,9 +70,55 @@ def style_app(root):
 
 
 def default_geometry(root, width, height):
+    if root.state() == "zoomed":
+        root.state("normal")
     width = min(width, root.winfo_screenwidth() - 48)
     height = min(height, root.winfo_screenheight() - 100)
     root.geometry(f"{width}x{height}")
+
+
+class WindowPlacement:
+    """Keep the restore rectangle separate from Windows' maximized frame."""
+
+    def __init__(self, window):
+        self.window = window
+        self.normal = None
+        window.bind("<Configure>", self._remember, add="+")
+
+    def _remember(self, event=None):
+        win = self.window
+        if event is not None and event.widget is not win:
+            return
+        if win.state() == "normal" and win.winfo_width() > 1:
+            self.normal = {"w": win.winfo_width(), "h": win.winfo_height(),
+                           "x": win.winfo_x(), "y": win.winfo_y()}
+
+    def snapshot(self):
+        self.window.update_idletasks()
+        self._remember()
+        return dict(self.normal or {}, zoomed=self.window.state() == "zoomed")
+
+    def restore(self, saved):
+        if not saved:
+            return
+        win = self.window
+        try:
+            if isinstance(saved, str):  # Older parameter panels stored Tk geometry strings.
+                win.geometry(saved)
+                return
+            rect = {key: int(saved[key]) for key in ("w", "h", "x", "y")}
+            if rect["w"] < 1 or rect["h"] < 1:
+                return
+            if win.state() == "zoomed":
+                win.state("normal")
+            win.geometry("{w}x{h}+{x}+{y}".format(**rect))
+            self.normal = rect
+            if saved.get("zoomed"):
+                # Apply the normal size first so Windows' Restore button still works.
+                win.update_idletasks()
+                win.state("zoomed")
+        except (KeyError, ValueError, TypeError, OverflowError, tk.TclError):
+            return  # Invalid placement must not prevent loading filters and columns.
 
 
 def brand_mark(parent):
@@ -171,6 +217,7 @@ class Toolbar(tk.Frame):
 class MarketView:
     def __init__(self, root, page, columns, status, refresh, settings):
         family = style_app(root)
+        self.placement = WindowPlacement(root)
         root.minsize(540, 430)
         self.page = page
         self.status = status
@@ -299,6 +346,33 @@ class MarketView:
             label_width = self.title_font.measure(names[cid] + " ↓") + 18
             widths[cid] = max(widths[cid], label_width)
 
+    def capture_widths(self, widths):
+        # Columns remain adjustable when filtering hides all rows.
+        for cid in self.columns:
+            widths[cid] = self.tree.column(cid, "width")
+
+    def restore_scroll(self, config, prefix=""):
+        try:
+            x = float(config.get(prefix + "tree_scroll_x", 0))
+            y = float(config.get(prefix + "tree_scroll_y", 0))
+        except (TypeError, ValueError):
+            return
+        # Wait for the actual rows and the resized viewport, not a fixed timer.
+        def apply():
+            self.tree.update_idletasks()
+            self.tree.xview_moveto(x)
+            self.tree.yview_moveto(y)
+
+        if self.tree.winfo_ismapped():
+            self.tree.after_idle(apply)
+        else:
+            # At startup the first idle callback can still see a 1x1 tree.
+            def on_map(event):
+                self.tree.unbind("<Map>", binding)
+                self.tree.after_idle(apply)
+
+            binding = self.tree.bind("<Map>", on_map, add="+")
+
     def search(self, initial, geometry, closed):
         tree = self.tree
         root = tree.winfo_toplevel()
@@ -369,11 +443,15 @@ class MarketView:
         dialog.update_idletasks()
         dialog.minsize(max(420, dialog.winfo_reqwidth()), dialog.winfo_reqheight())
         if geometry:
-            dialog.geometry(geometry)
-        else:
+            try:
+                dialog.geometry(geometry)
+            except tk.TclError:
+                geometry = None
+        if not geometry:
             x = root.winfo_rootx() + (root.winfo_width() - dialog.winfo_reqwidth()) // 2
             y = root.winfo_rooty() + min(130, root.winfo_height() // 4)
             dialog.geometry(f"+{max(0, x)}+{max(0, y)}")
+        dialog.update_idletasks()
         dialog.grab_set()
         entry.focus_set()
         entry.select_range(0, "end")

@@ -14,7 +14,7 @@ from market_fields import UNIT_SCALE, filter_market, format_number, sort_market
 from filter_panel import FilterPanel
 from market_dialogs import api_dialog, shortcut_dialog, shortcut_to_tk
 from market_ui import MarketView, default_geometry
-from runtime_paths import DATA_DIR, RESOURCE_DIR, SOURCE_DIR, ensure_data_dir
+from runtime_paths import DATA_DIR, RESOURCE_DIR, SOURCE_DIR, ensure_data_dir, write_settings
 
 
 APP_DIR = DATA_DIR
@@ -96,8 +96,6 @@ pw_sash_positions = None
 panel_scroll = {}
 panel_col_widths = {"check": 78, "field": 292, "min": 130, "max": 130, "unit": 100}
 panel_column_order = ["check", "field", "min", "max", "unit"]
-tree_scroll_x = 0
-tree_scroll_y = 0
 _prev_shortcut_map = {}
 _global_hotkey_thread = None
 _global_hotkey_stop = threading.Event()
@@ -123,9 +121,7 @@ def read_config():
 
 
 def write_config(cfg):
-    ensure_data_dir()
-    with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    write_settings(CONFIG_FILE, cfg)
 
 
 def save_api_key(key):
@@ -432,17 +428,13 @@ def _save_search_geometry(geometry):
     cfg["search_win_geometry"] = geometry
     try:
         write_config(cfg)
-    except Exception:
-        pass
+    except (OSError, TypeError, ValueError) as exc:
+        status_var.set(f"搜索窗口位置保存失败：{exc}")
 
 
 def apply_filter_sort(save_current_widths=True):
-    if save_current_widths and tree.get_children():
-        for cid in col_width_map:
-            try:
-                col_width_map[cid] = tree.column(cid, "width")
-            except tk.TclError:
-                pass
+    if save_current_widths:
+        view.capture_widths(col_width_map)
     candidates = view.candidates(item_data_cache, build_craft_rows, recipe_map, auction_index)
     rows = filter_rows(candidates)
     key = sort_key if sort_key in COL_CID_LIST else "sell_mat_sell"
@@ -497,17 +489,10 @@ def normalize_button_order(value):
 
 
 def save_config():
-    global tree_scroll_x, tree_scroll_y
-    if tree.get_children():
-        for cid in col_width_map:
-            try:
-                col_width_map[cid] = tree.column(cid, "width")
-            except tk.TclError:
-                pass
-    tree_scroll_x, tree_scroll_y = tree.xview()[0], tree.yview()[0]
+    view.capture_widths(col_width_map)
     cfg = read_config()
     cfg.update({
-        "craft_window": {"w": root.winfo_width(), "h": root.winfo_height(), "x": root.winfo_x(), "y": root.winfo_y()},
+        "craft_window": view.placement.snapshot(),
         "craft_sort": {"key": sort_key, "reverse": sort_reverse},
         "craft_col_order": col_order,
         "craft_btn_order": btn_order,
@@ -518,14 +503,15 @@ def save_config():
         "craft_setting_win_geometry": setting_win_geometry,
         "craft_panel_scroll": dict(panel_scroll),
         "craft_filter_sources": dict(filter_sources),
-        "craft_tree_scroll_x": tree_scroll_x,
-        "craft_tree_scroll_y": tree_scroll_y,
+        "craft_tree_scroll_x": tree.xview()[0],
+        "craft_tree_scroll_y": tree.yview()[0],
         "craft_col_widths": dict(col_width_map),
     })
     cfg["btn_order"] = btn_order
     cfg["shortcut_map"] = dict(shortcut_map)
     cfg["shortcut_global"] = dict(shortcut_global)
     cfg["shortcut_win_geometry"] = shortcut_win_geometry
+    cfg["search_win_geometry"] = search_win_geometry
     cfg["craft_columns"] = {cid: col_var_map[cid].get() for cid in COL_CID_LIST}
     cfg["craft_filter_min"] = {cid: filter_min_var_map[cid].get() for cid in COL_CID_LIST}
     cfg["craft_filter_max"] = {cid: filter_max_var_map[cid].get() for cid in COL_CID_LIST}
@@ -539,14 +525,9 @@ def save_config():
 
 def load_config():
     global sort_key, sort_reverse, col_order, is_topmost, setting_win_geometry, pw_sash_positions, panel_col_widths, panel_column_order, filter_sources
-    global panel_scroll, tree_scroll_x, tree_scroll_y, shortcut_win_geometry, search_win_geometry, btn_order
+    global panel_scroll, shortcut_win_geometry, search_win_geometry, btn_order
     cfg = read_config()
-    window = cfg.get("craft_window")
-    if isinstance(window, dict):
-        try:
-            root.geometry(f"{int(window['w'])}x{int(window['h'])}+{int(window['x'])}+{int(window['y'])}")
-        except (KeyError, TypeError, ValueError):
-            pass
+    view.placement.restore(cfg.get("craft_window"))
     sorting = cfg.get("craft_sort", {})
     if sorting.get("key") in COL_CID_LIST:
         sort_key = sorting["key"]
@@ -577,8 +558,6 @@ def load_config():
         panel_column_order[:] = [key for key in cfg["craft_panel_column_order"] if key in panel_col_widths]
         panel_column_order.extend(key for key in panel_col_widths if key not in panel_column_order)
     panel_scroll = cfg.get("craft_panel_scroll") or {"x": 0, "y": 0}
-    tree_scroll_x = cfg.get("craft_tree_scroll_x", 0)
-    tree_scroll_y = cfg.get("craft_tree_scroll_y", 0)
     columns = cfg.get("craft_columns", {})
     minimums = cfg.get("craft_filter_min", {})
     maximums = cfg.get("craft_filter_max", {})
@@ -601,17 +580,9 @@ def load_config():
     root.attributes("-topmost", is_topmost)
     apply_shortcuts()
     rebuild_button_bar()
-    saved_x, saved_y = tree_scroll_x, tree_scroll_y
-
-    def restore_scroll_positions():
-        try:
-            tree.xview_moveto(saved_x)
-            tree.yview_moveto(saved_y)
-        except tk.TclError:
-            pass
-
-    root.after(200, restore_scroll_positions)
     apply_filter_sort(save_current_widths=False)
+    view.restore_scroll(cfg, "craft_")
+    status_var.set("已加载保存配置" if "craft_window" in cfg else "无保存配置文件")
 
 
 def reset_all_default():

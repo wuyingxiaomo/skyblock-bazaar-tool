@@ -14,7 +14,7 @@ from market_fields import UNIT_SCALE, filter_market, format_number, sort_market
 from filter_panel import FilterPanel
 from market_dialogs import api_dialog, shortcut_dialog, shortcut_to_tk
 from market_ui import MarketView, default_geometry
-from runtime_paths import DATA_DIR, RESOURCE_DIR, SOURCE_DIR, ensure_data_dir
+from runtime_paths import DATA_DIR, RESOURCE_DIR, SOURCE_DIR, ensure_data_dir, write_settings
 
 
 APP_DIR = DATA_DIR
@@ -120,9 +120,7 @@ def read_config():
 
 
 def write_config(value):
-    ensure_data_dir()
-    with open(CONFIG_FILE, "w", encoding="utf-8") as file:
-        json.dump(value, file, ensure_ascii=False, indent=2)
+    write_settings(CONFIG_FILE, value)
 
 
 def load_api_key():
@@ -372,17 +370,13 @@ def _save_search_geometry(geometry):
     cfg["search_win_geometry"] = geometry
     try:
         write_config(cfg)
-    except Exception:
-        pass
+    except (OSError, TypeError, ValueError) as exc:
+        status_var.set(f"搜索窗口位置保存失败：{exc}")
 
 
 def apply_filter_sort(save_current_widths=True):
-    if save_current_widths and tree.get_children():
-        for cid in col_widths:
-            try:
-                col_widths[cid] = tree.column(cid, "width")
-            except tk.TclError:
-                pass
+    if save_current_widths:
+        view.capture_widths(col_widths)
     candidates = view.candidates(item_data_cache, build_rows, forge_map, auction_index)
     rows = filter_rows(candidates)
     sort_market(rows, sort_key, sort_reverse)
@@ -440,16 +434,12 @@ def show_header_menu(event):
 
 
 def save_config():
-    global col_widths
-    if tree.get_children():
-        for cid in col_widths:
-            try:
-                col_widths[cid] = tree.column(cid, "width")
-            except tk.TclError:
-                pass
+    view.capture_widths(col_widths)
     config = read_config()
     config.update({
-        "window": {"w": root.winfo_width(), "h": root.winfo_height(), "x": root.winfo_x(), "y": root.winfo_y()},
+        "window": view.placement.snapshot(),
+        "tree_scroll_x": tree.xview()[0],
+        "tree_scroll_y": tree.yview()[0],
         "sort": {"key": sort_key, "reverse": sort_reverse},
         "col_order": list(col_order),
         "col_widths": dict(col_widths),
@@ -469,20 +459,18 @@ def save_config():
         "shortcut_win_geometry": shortcut_win_geometry,
         "search_win_geometry": search_win_geometry,
     })
-    write_config(config)
-    status_var.set("Forge 配置已保存")
+    try:
+        write_config(config)
+        status_var.set("配置已保存到 forge_config.json")
+    except (OSError, TypeError, ValueError) as exc:
+        status_var.set(f"配置保存失败：{exc}")
 
 
 def load_config():
     global sort_key, sort_reverse, filter_sources, setting_win_geometry, panel_scroll, panel_col_widths, panel_column_order
     global is_topmost, shortcut_win_geometry, search_win_geometry
     config = read_config()
-    window = config.get("window", {})
-    if window:
-        try:
-            root.geometry(f"{int(window['w'])}x{int(window['h'])}+{int(window['x'])}+{int(window['y'])}")
-        except (KeyError, TypeError, ValueError):
-            pass
+    view.placement.restore(config.get("window"))
     sorting = config.get("sort", {})
     if sorting.get("key") in COL_IDS:
         sort_key = sorting["key"]
@@ -532,6 +520,8 @@ def load_config():
     rebuild_button_bar()
     apply_shortcuts()
     apply_filter_sort(save_current_widths=False)
+    view.restore_scroll(config)
+    status_var.set("已加载保存配置" if "window" in config else "无保存配置文件")
 
 
 def reset_all_default():

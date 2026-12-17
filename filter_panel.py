@@ -4,7 +4,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from market_fields import parse_limit
-from market_ui import BLUE, CANVAS, INK, LINE, MUTED, WHITE, default_geometry
+from market_ui import BLUE, CANVAS, INK, LINE, MUTED, WHITE, WindowPlacement, default_geometry
 
 
 HEADINGS = {"check": "显示", "field": "字段", "min": "最低值", "max": "最高值", "unit": "单位"}
@@ -32,10 +32,8 @@ class FilterPanel(tk.Toplevel):
         self.drag = None
         self.scroll = scroll
         self.resizable(True, True)
-        if geometry:
-            self.geometry(geometry)
-        else:
-            default_geometry(self, sum(widths.values()) + 50, min(730, 175 + 38 * len(order)))
+        self.placement = WindowPlacement(self)
+        default_geometry(self, sum(widths.values()) + 50, min(730, 175 + 38 * len(order)))
         self.protocol("WM_DELETE_WINDOW", self.cancel)
         self.bind("<Escape>", self.cancel)
 
@@ -117,6 +115,7 @@ class FilterPanel(tk.Toplevel):
                     self.cell(cid, k, tk.Label(self.inner, text=text, fg=MUTED, width=1))
         self.regrid()
         self.validate_ranges()
+        self.placement.restore(geometry)
         self.grab_set()
         self.after_idle(self.restore_scroll)
 
@@ -291,7 +290,7 @@ class FilterPanel(tk.Toplevel):
             self.order[:] = order
             self.columns[:] = columns
             self.widths.update(widths)
-        self.on_close(self.geometry(), {"x": self.body.xview()[0], "y": self.body.yview()[0]})
+        self.on_close(self.placement.snapshot(), {"x": self.body.xview()[0], "y": self.body.yview()[0]})
         self.destroy()
         if (discard and self.changed) or (not discard and self.pending):
             self.refresh()
